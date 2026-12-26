@@ -1,0 +1,5 @@
+interface:
+  display_name: "Principle: Fix Root Causes"
+  short_description: "Fix the first wrong decision, not the symptom"
+policy:
+  allow_implicit_invocation: false

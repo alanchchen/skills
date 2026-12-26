@@ -7,7 +7,7 @@
 ### 流程
 
 **Planning**:
-把想法變成 Plan 的階段，由規劃 skill 負責，第一步是 grilling。
+把想法變成 Plan 的階段，由規劃 skill 負責，先釐清目標與驗收條件。
 _Avoid_: 事前規劃、spec 階段
 
 **Implement**:
@@ -36,11 +36,8 @@ _Avoid_: task group、ticket、step
 
 ### 設定
 
-**Setup**:
-每個 repo 執行一次，把該 repo 的 Plan store 與 Issue tracker 寫成設定檔。其他 skills 只描述動作（寫入 Plan、讀取 Plan），具體做法從設定檔讀取；缺設定時停下，不自行偵測。
-
 **Plan store**:
-Plan 存放的地方：OpenSpec（openspec change，commit 進 repo）、GitHub issues 或 GitLab issues。
+Plan 存放的地方：OpenSpec（openspec change，commit 進 repo）、GitHub issues 或 GitLab issues。skills 會在執行時自動偵測（若 repo 已有 `.agents/workflow/` 則優先採用）。
 _Avoid_: 規劃後端、backend
 
 **Issue tracker**:

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Open PR"
+  short_description: "Clean commits and open a ready PR"
+policy:
+  allow_implicit_invocation: true
