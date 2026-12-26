@@ -81,6 +81,12 @@ Both continue into `open-pr` and `ship-pr` on their own unless you say not to op
    - Verifies `high` / `medium` / `low` review comments against actual code: fixes valid issues, pushes back with evidence when the reviewer is wrong, polls until approved and green, merges, and archives/closes the Plan.
    - **Human escalation**: the agent stops and asks a human **only** when (1) the spec is unclear, (2) the change touches cloud infrastructure, or (3) the change introduces a new third-party external service.
 
+## Before you install
+
+- **PRs are merged for you.** `/implement`, `/fix`, and `/refactor` go on to open a PR and run `ship-pr`, which merges it once it is approved and CI is green. To stop earlier, say so in the request, for example `/fix <bug>, don't open a PR`.
+- **Forge CLI**: `gh` or `glab`, logged in (`gh auth status`, `glab auth status`), for PRs and issue-backed Plans.
+- **Node.js**: `plan` and `implement` check Plans with a small script.
+
 ## Install
 
 Claude Code:
