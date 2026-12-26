@@ -214,6 +214,81 @@ class InboxTest(unittest.TestCase):
         result = subprocess.run([INBOX, "whoami"], capture_output=True, text=True, env=env)
         self.assertIn("hc is not on PATH", result.stderr)
 
+    def permits(self, tool, terminal="t1", **tool_input):
+        request = json.dumps({"tool_name": tool, "tool_input": tool_input})
+        result = self.run_inbox(terminal, "permit", text=request)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if not result.stdout:
+            return False
+        return json.loads(result.stdout)["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+
+    def test_permit_allows_plain_inbox_commands(self):
+        for command in [
+            "inbox doctor",
+            "inbox doctor 2>&1",
+            "inbox send --help 2>&1 | head -30",
+            "inbox --help",
+            "inbox list | tail -n 5",
+            "inbox read worker-20260101-000000.md",
+            "inbox ack worker-20260101-000000.md ~/.agents/inbox/pm/x.md",
+            "inbox whoami && inbox list",
+            "inbox send worker <<'EOF'\nany $(text) `here`; rm -rf /\nEOF",
+            "inbox send worker <<'EOF'\nhi\nEOF\ninbox ack a.md",
+        ]:
+            with self.subTest(command=command):
+                self.assertTrue(self.permits("Bash", command=command))
+
+    def test_permit_leaves_everything_else_to_the_user(self):
+        for command in [
+            "ls",
+            "inbox",
+            "inbox list; ls",
+            "inbox list | sh",
+            "inbox list | head -5 | sh",
+            "inbox list | head /etc/passwd",
+            "inbox --help > x",
+            "inbox list & ls",
+            "inbox list\nls",
+            "inbox list > /tmp/x",
+            "inbox ack $(ls)",
+            "inbox ack `ls`",
+            "inbox ack 'a'",
+            "inbox send worker --file /etc/passwd",
+            "inbox send worker < /etc/passwd",
+            "inbox send worker <<EOF\n$(ls)\nEOF",
+            "inbox send worker <<'EOF'\nhi\nEOF\nls",
+            "inbox send worker <<'EOF'\nhi",
+            "inbox send worker <<'EOF' && ls\nhi\nEOF",
+            "PATH=/tmp inbox list",
+            "/tmp/inbox list",
+        ]:
+            with self.subTest(command=command):
+                self.assertFalse(self.permits("Bash", command=command))
+        self.assertFalse(self.permits("Read", file_path="/etc/passwd"))
+        self.assertEqual(self.run_inbox("t1", "permit", text="not json").stdout, "")
+
+    def test_permit_does_not_trust_another_program_called_inbox(self):
+        other = self.tmp / "bin" / "inbox"
+        other.write_text("#!/bin/sh\n")
+        other.chmod(0o755)
+        self.assertFalse(self.permits("Bash", command="inbox list"))
+
+    def test_read_prints_only_mail_in_this_agents_inbox(self):
+        name = Path(self.run_inbox("t2", "send", "pm", text="hello").stdout.strip()).name
+        shown = self.run_inbox("t1", "read", name).stdout
+        self.assertTrue(shown.startswith("hello\n"))
+        self.assertIn("inbox send worker <<'EOF'", shown)
+        self.run_inbox("t1", "ack", name)
+        self.assertEqual(self.run_inbox("t1", "read", name).stdout, shown)
+        self.assertEqual(self.run_inbox("t2", "read", name).returncode, 1)
+        secret = self.tmp / "secret.md"
+        secret.write_text("secret")
+        (self.root / "pm" / "link.md").symlink_to(secret)
+        for given in ["link.md", str(secret), "../../secret.md"]:
+            with self.subTest(given=given):
+                result = self.run_inbox("t1", "read", given)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+
 
 if __name__ == "__main__":
     unittest.main()

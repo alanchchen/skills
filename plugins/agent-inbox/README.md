@@ -16,19 +16,9 @@ In [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`), `hc send` types 
 /plugin install agent-inbox --marketplace alanchchen/skills
 ```
 
-Restart sessions that were already open: the inbox watch starts with the session.
+That is all: there is nothing to configure. In sessions that are already open, run `/reload-plugins`.
 
-Unless you use auto mode, Claude asks before each `inbox` command and before reading each message. To allow both, add this to `~/.claude/settings.json`:
-
-```json
-{
-  "permissions": {
-    "allow": ["Bash(inbox *)", "Read(~/.agents/inbox/**)"]
-  }
-}
-```
-
-This lets agents exchange messages without asking you. What a message asks for still goes through your normal permissions.
+The plugin approves its own permission prompts, so agents can exchange messages without asking you. It approves only plain `inbox` commands, which reach no files but the messages; `inbox send --file` still asks. What a message asks for goes through your normal permissions, and your deny rules still apply.
 
 ## Quick start
 
@@ -49,6 +39,7 @@ The agents run these; you just ask them to message each other. The command is on
 |---|---|
 | `inbox send <name>` | Send stdin, or `--file <path>`. Fails when the recipient does not exist. |
 | `inbox list` | List messages not acked yet. |
+| `inbox read <file>...` | Print messages from this agent's inbox. |
 | `inbox ack <file>...` | Mark messages handled, moving them to `read/`. |
 | `inbox doctor` | Check that this agent can get messages, and say what to fix. |
 | `inbox whoami` | Print this agent's name. |
@@ -61,7 +52,7 @@ Ask the agent that gets no messages to run `inbox doctor`.
 |---|---|
 | `hc is not on PATH` | Install herdr-core. |
 | `this is not an hc terminal` | Start the agent in one: `hc run --name <name> claude`. |
-| `nothing is watching this inbox` | Restart Claude Code, then check `/plugin` for errors. |
+| `nothing is watching this inbox` | Run `/reload-plugins`, then check `/plugin` for errors. |
 | `t7 is watching this inbox` | Two agents share a name. Give one another `--name`. |
 
 An agent stopped at a question or permission prompt gets its messages after you answer.
@@ -69,7 +60,7 @@ An agent stopped at a question or permission prompt gets its messages after you 
 ## How it works
 
 - **Names**: an agent's `hc` name, or else the last part of its `where` label, lowercased (`my-app / PM` is `pm`). A renamed tab is picked up within 30 seconds.
-- **Storage**: `~/.agents/inbox/<name>/<sender>-<YYYYMMDD-HHMMSS>.md`. To use another folder, set `AGENT_INBOX_ROOT` to an absolute path under `env` in `settings.json`, the same for every agent, and change the `Read` rule to match.
+- **Storage**: `~/.agents/inbox/<name>/<sender>-<YYYYMMDD-HHMMSS>.md`. To use another folder, set `AGENT_INBOX_ROOT` to an absolute path under `env` in `settings.json`, the same for every agent.
 - **Delivery**: the watch looks every 2 seconds. A message is announced once per session until it is acked, so one that was not handled comes back in the next session.
 - **Cleanup**: acked messages stay in `read/` until you delete them.
 

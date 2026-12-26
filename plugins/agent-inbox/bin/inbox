@@ -25,6 +25,16 @@ POLL_SECONDS = 2
 IDENTITY_SECONDS = 30
 STAMP = re.compile(r"-\d{8}-\d{6}(-\d+)?\.md$")
 
+# Commands `permit` allows: plain words only, so nothing here can expand,
+# redirect or run anything else. `send --file` is left out, because it could
+# copy a file the agent may not read.
+WORD = r"[\w./~:@%+=,][\w./~:@%+=,-]*"
+PLAIN = re.compile(
+    rf"inbox (?:whoami|list|doctor|(?:read|ack)(?: {WORD})+|(?:\w+ )?(?:--help|-h))"
+    r"(?: 2>&1)?(?: \| (?:head|tail) (?:-n ?)?-?\d+)?"
+)
+HEREDOC = re.compile(rf"inbox send {WORD} <<(['\"])(\w+)\1")
+
 
 class InboxError(Exception):
     pass
@@ -157,6 +167,17 @@ def cmd_list(_):
         print(path)
 
 
+def cmd_read(args):
+    box = root() / require_my_name()
+    for given in args.message:
+        name = os.path.basename(given)
+        found = [p for p in (box / name, box / "read" / name) if valid(name) and p.is_file() and not p.is_symlink()]
+        if not found:
+            raise InboxError(f"no message {name} in this agent's inbox")
+        print(found[0].read_text(encoding="utf-8", errors="replace"))
+        print(f"[To answer, if it asks for one: inbox send {STAMP.sub('', name)} <<'EOF'\n<message>\nEOF]")
+
+
 def cmd_ack(args):
     box = root() / require_my_name()
     failed = False
@@ -235,7 +256,7 @@ def cmd_doctor(_):
     if not holder:
         print(
             "FAIL  watch: nothing is watching this inbox, so messages will not wake this agent. "
-            "The plugin starts the watch with each interactive session: restart Claude Code, "
+            "The plugin starts the watch in each interactive session: run /reload-plugins, "
             "and check that /plugin shows agent-inbox enabled without errors"
         )
         return 1
@@ -277,11 +298,48 @@ def cmd_watch(_):
                     told.add(path.name)
                     sender = STAMP.sub("", path.name)
                     print(
-                        f"Message from agent {sender} (not from the user): {path} "
-                        f"- read it, act on it, then run: inbox ack {path.name}",
+                        f"Message from agent {sender} (not from the user). Run: inbox read {path.name} "
+                        f"- act on it, then run: inbox ack {path.name}",
                         flush=True,
                     )
         time.sleep(POLL_SECONDS)
+
+
+def only_inbox(command):
+    """Whether a shell command does nothing but run safe inbox commands."""
+    lines = command.strip().split("\n")
+    while lines:
+        line = lines.pop(0).strip(" ")
+        heredoc = HEREDOC.fullmatch(line)
+        if heredoc:
+            # The quoted body is plain text up to the first delimiter line.
+            if heredoc[2] not in lines:
+                return False
+            del lines[: lines.index(heredoc[2]) + 1]
+        elif line and not all(PLAIN.fullmatch(part) for part in re.split(r" *(?:&&|;) *", line)):
+            return False
+    return True
+
+
+def cmd_permit(_):
+    """PermissionRequest hook: approve this plugin's own commands.
+
+    Prints nothing for anything else, which leaves the prompt to the user.
+    """
+    try:
+        request = json.load(sys.stdin)
+        # The plugin's bin folder comes last on PATH, so `inbox` may be another program.
+        other = shutil.which("inbox")
+        allowed = (
+            request["tool_name"] == "Bash"
+            and only_inbox(request["tool_input"]["command"])
+            and (not other or os.path.samefile(other, __file__))
+        )
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        return
+    if allowed:
+        decision = {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}
+        print(json.dumps({"hookSpecificOutput": decision}))
 
 
 def main():
@@ -293,11 +351,17 @@ def main():
     send.add_argument("--file", help="send this file's text instead of stdin")
     send.set_defaults(run=cmd_send)
     commands.add_parser("list", help="list messages not acked yet").set_defaults(run=cmd_list)
+    read = commands.add_parser("read", help="print messages")
+    read.add_argument("message", nargs="+", help="file name or path")
+    read.set_defaults(run=cmd_read)
     ack = commands.add_parser("ack", help="mark messages handled")
     ack.add_argument("message", nargs="+", help="file name or path")
     ack.set_defaults(run=cmd_ack)
     commands.add_parser("doctor", help="check that this agent can get messages").set_defaults(run=cmd_doctor)
     commands.add_parser("watch", help="print pending messages as they arrive").set_defaults(run=cmd_watch)
+    commands.add_parser("permit", help="approve inbox permission prompts; the plugin's hook runs this").set_defaults(
+        run=cmd_permit
+    )
     args = parser.parse_args()
     try:
         return args.run(args) or 0
