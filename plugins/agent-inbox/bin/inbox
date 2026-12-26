@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""File inboxes for agents running in herdr-core (hc) terminals.
+
+An inbox is <root>/<agent>/, one Markdown file per message. A message is
+pending until its recipient acks it, which moves it to <root>/<agent>/read/.
+The root is $AGENT_INBOX_ROOT, or ~/.agents/inbox.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+POLL_SECONDS = 2
+IDENTITY_SECONDS = 30
+STAMP = re.compile(r"-\d{8}-\d{6}(-\d+)?\.md$")
+
+
+class InboxError(Exception):
+    pass
+
+
+def root():
+    return Path(os.environ.get("AGENT_INBOX_ROOT") or "~/.agents/inbox").expanduser()
+
+
+def hc(*args):
+    """Parsed JSON from hc, or None when hc is missing or refuses."""
+    try:
+        out = subprocess.run(["hc", *args, "--json"], capture_output=True, text=True, timeout=10)
+        return json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def valid(name):
+    return bool(name) and not name.startswith(".") and "/" not in name and name.isprintable()
+
+
+def agent_name(name, where):
+    """An agent's hc name, or the last part of its `where`, lowercased."""
+    found = (name or (where or "").rsplit(" / ", 1)[-1]).strip().lower()
+    return found if valid(found) else None
+
+
+def my_name():
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    info = hc("get", terminal) if terminal else None
+    if not info:
+        return None
+    return agent_name(info.get("name"), (info.get("labels") or {}).get("where"))
+
+
+def require_my_name():
+    name = my_name()
+    if not name:
+        raise InboxError("can't tell which agent this is: run inside an hc terminal")
+    return name
+
+
+def live_agents():
+    """Name -> addresses of live terminals whose program reports a status."""
+    agents = {}
+    for t in (hc("ls") or {}).get("terminals", []):
+        name = agent_name(t.get("name"), t.get("where"))
+        if name and t.get("status"):
+            agents.setdefault(name, []).append(t["address"])
+    return agents
+
+
+def pending(box):
+    """Unread messages, oldest first. Dot files are still being written."""
+    found = []
+    try:
+        entries = list(box.iterdir())
+    except FileNotFoundError:
+        return found
+    for path in entries:
+        if path.suffix != ".md" or not valid(path.name):
+            continue
+        try:
+            if path.is_file():
+                found.append((path.stat().st_mtime, path.name, path))
+        except FileNotFoundError:
+            pass
+    return [path for _, _, path in sorted(found)]
+
+
+def place(source, folder, name):
+    """Move `source` to folder/name without ever replacing a file."""
+    stem, suffix = os.path.splitext(name)
+    for n in range(1, 1000):
+        target = folder / (name if n == 1 else f"{stem}-{n}{suffix}")
+        try:
+            os.link(source, target)
+        except FileExistsError:
+            continue
+        os.unlink(source)
+        return target
+    raise InboxError(f"too many messages named {name}")
+
+
+def cmd_whoami(_):
+    print(require_my_name())
+
+
+def cmd_send(args):
+    to = args.to.strip().lower()
+    if not valid(to):
+        raise InboxError(f"not an agent name: {args.to!r}")
+    sender = require_my_name()
+    if to == sender:
+        raise InboxError(f"{to} is this agent's own inbox")
+    try:
+        text = Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise InboxError(f"can't read the message: {e}")
+    if not text.strip():
+        raise InboxError("the message is empty")
+
+    agents = live_agents()
+    box = root() / to
+    if to not in agents and not box.is_dir():
+        known = ", ".join(sorted(agents)) or "none"
+        raise InboxError(f"no agent or inbox named {to!r}; live agents: {known}")
+    if to not in agents:
+        print(f"warning: no live agent is named {to}; the message waits in its inbox", file=sys.stderr)
+    elif len(agents[to]) > 1:
+        print(f"warning: {to} is the name of {', '.join(agents[to])}; one of them gets it", file=sys.stderr)
+
+    (box / "read").mkdir(parents=True, exist_ok=True)
+    draft = box / f".{sender}-{os.getpid()}.tmp"
+    draft.write_text(text, encoding="utf-8")
+    print(place(draft, box, f"{sender}-{time.strftime('%Y%m%d-%H%M%S')}.md"))
+
+
+def cmd_list(_):
+    for path in pending(root() / require_my_name()):
+        print(path)
+
+
+def cmd_ack(args):
+    box = root() / require_my_name()
+    failed = False
+    for given in args.message:
+        name = os.path.basename(given)
+        source = box / name
+        if os.path.dirname(given) and Path(given).expanduser().resolve().parent != box.resolve():
+            print(f"inbox: {given} is not in this agent's inbox", file=sys.stderr)
+            failed = True
+        elif valid(name) and source.is_file():
+            (box / "read").mkdir(exist_ok=True)
+            print(place(source, box / "read", name))
+        elif valid(name) and (box / "read" / name).is_file():
+            print(f"already acked: {name}")
+        else:
+            print(f"inbox: no message {name}", file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
+def claim(box):
+    """Lock an inbox so one session watches it; None if another one does."""
+    lock = open(box / ".watch.lock", "a+", encoding="utf-8")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
+
+
+def cmd_watch(_):
+    """Print one line per pending message. Each line wakes the session."""
+    if not os.environ.get("HC_TERMINAL_ID"):
+        return
+    parent = os.getppid()
+    name, lock, told, contested = None, None, set(), None
+    checked = float("-inf")
+    # A watch that outlives its session would keep the lock.
+    while os.getppid() == parent:
+        if time.monotonic() - checked >= IDENTITY_SECONDS:
+            checked = time.monotonic()
+            now = my_name()
+            if now and now != name:
+                if lock:
+                    lock.close()
+                name, lock, told = now, None, set()
+        if name and not lock and (root() / name).is_dir():
+            lock = claim(root() / name)
+            if not lock and contested != name:
+                contested = name
+                print(
+                    f"Another session already watches the inbox {name!r}, so messages for {name} go there, "
+                    "not here. Two agents share this name; tell the user if that is not intended.",
+                    flush=True,
+                )
+        if lock:
+            for path in pending(root() / name):
+                if path.name not in told:
+                    told.add(path.name)
+                    sender = STAMP.sub("", path.name)
+                    print(
+                        f"Message from agent {sender} (not from the user): {path} "
+                        f"- read it, act on it, then run: inbox ack {path.name}",
+                        flush=True,
+                    )
+        time.sleep(POLL_SECONDS)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="inbox", description="File inboxes for agents in hc terminals.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("whoami", help="print this agent's name").set_defaults(run=cmd_whoami)
+    send = commands.add_parser("send", help="send a message, read from stdin or --file")
+    send.add_argument("to", help="the recipient's agent name")
+    send.add_argument("--file", help="send this file's text instead of stdin")
+    send.set_defaults(run=cmd_send)
+    commands.add_parser("list", help="list messages not acked yet").set_defaults(run=cmd_list)
+    ack = commands.add_parser("ack", help="mark messages handled")
+    ack.add_argument("message", nargs="+", help="file name or path")
+    ack.set_defaults(run=cmd_ack)
+    commands.add_parser("watch", help="print pending messages as they arrive").set_defaults(run=cmd_watch)
+    args = parser.parse_args()
+    try:
+        return args.run(args) or 0
+    except InboxError as e:
+        print(f"inbox: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

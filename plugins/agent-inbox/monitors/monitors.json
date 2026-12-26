@@ -1,0 +1,7 @@
+[
+  {
+    "name": "inbox",
+    "command": "exec \"${CLAUDE_PLUGIN_ROOT}/bin/inbox\" watch",
+    "description": "Agent inbox"
+  }
+]
