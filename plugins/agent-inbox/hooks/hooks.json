@@ -1,11 +1,12 @@
 {
   "hooks": {
-    "PermissionRequest": [
+    "PreToolUse": [
       {
         "matcher": "Bash",
         "hooks": [
           {
             "type": "command",
+            "if": "Bash(inbox *)",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/inbox\" permit",
             "timeout": 15
           }

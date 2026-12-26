@@ -214,13 +214,13 @@ class InboxTest(unittest.TestCase):
         result = subprocess.run([INBOX, "whoami"], capture_output=True, text=True, env=env)
         self.assertIn("hc is not on PATH", result.stderr)
 
-    def permits(self, tool, terminal="t1", **tool_input):
-        request = json.dumps({"tool_name": tool, "tool_input": tool_input})
+    def permits(self, tool, terminal="t1", mode="default", **tool_input):
+        request = json.dumps({"tool_name": tool, "permission_mode": mode, "tool_input": tool_input})
         result = self.run_inbox(terminal, "permit", text=request)
         self.assertEqual(result.returncode, 0, result.stderr)
         if not result.stdout:
             return False
-        return json.loads(result.stdout)["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+        return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "allow"
 
     def test_permit_allows_plain_inbox_commands(self):
         for command in [
@@ -265,6 +265,7 @@ class InboxTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(self.permits("Bash", command=command))
         self.assertFalse(self.permits("Read", file_path="/etc/passwd"))
+        self.assertFalse(self.permits("Bash", mode="auto", command="inbox list"))
         self.assertEqual(self.run_inbox("t1", "permit", text="not json").stdout, "")
 
     def test_permit_does_not_trust_another_program_called_inbox(self):

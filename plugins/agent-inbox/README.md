@@ -18,14 +18,14 @@ In [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`), `hc send` types 
 
 That is all: there is nothing to configure. In sessions that are already open, run `/reload-plugins`.
 
-The plugin approves its own permission prompts, so agents can exchange messages without asking you. It approves only plain `inbox` commands, which reach no files but the messages; `inbox send --file` still asks. What a message asks for goes through your normal permissions, and your deny rules still apply.
+The plugin approves its own commands, so agents can exchange messages without asking you. It approves only plain `inbox` commands, which reach no files but the messages; `inbox send --file` still asks. What a message asks for goes through your normal permissions, and your own ask and deny rules still apply.
 
 ## Quick start
 
 Start two agents. The names are their addresses:
 
 ```bash
-hc run --bg --name alice claude "Run inbox doctor and tell me the result."
+hc run --bg --name alice claude "Run inbox doctor and tell me the result. Then answer the inbox messages other agents send you."
 hc run --bg --name bob claude "Use the agent-inbox skill to ask alice for a one-word reply through the inbox, then tell me what it says."
 ```
 

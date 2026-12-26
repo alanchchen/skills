@@ -322,9 +322,10 @@ def only_inbox(command):
 
 
 def cmd_permit(_):
-    """PermissionRequest hook: approve this plugin's own commands.
+    """PreToolUse hook: approve this plugin's own commands before any prompt.
 
-    Prints nothing for anything else, which leaves the prompt to the user.
+    A PermissionRequest hook would be too late: the agent already shows as
+    blocked by then. Anything else, and auto mode, is left to Claude Code.
     """
     try:
         request = json.load(sys.stdin)
@@ -332,13 +333,14 @@ def cmd_permit(_):
         other = shutil.which("inbox")
         allowed = (
             request["tool_name"] == "Bash"
+            and request.get("permission_mode") != "auto"
             and only_inbox(request["tool_input"]["command"])
             and (not other or os.path.samefile(other, __file__))
         )
     except (ValueError, KeyError, TypeError, AttributeError, OSError):
         return
     if allowed:
-        decision = {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}
+        decision = {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
         print(json.dumps({"hookSpecificOutput": decision}))
 
 
@@ -359,7 +361,7 @@ def main():
     ack.set_defaults(run=cmd_ack)
     commands.add_parser("doctor", help="check that this agent can get messages").set_defaults(run=cmd_doctor)
     commands.add_parser("watch", help="print pending messages as they arrive").set_defaults(run=cmd_watch)
-    commands.add_parser("permit", help="approve inbox permission prompts; the plugin's hook runs this").set_defaults(
+    commands.add_parser("permit", help="approve plain inbox commands; the plugin's hook runs this").set_defaults(
         run=cmd_permit
     )
     args = parser.parse_args()
