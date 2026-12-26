@@ -1,0 +1,5 @@
+interface:
+  display_name: "Agent Inbox"
+  short_description: "Send and receive file inbox messages across hc terminals"
+policy:
+  allow_implicit_invocation: true

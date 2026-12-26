@@ -1,12 +1,15 @@
 {
   "name": "alanchchen-skills",
   "version": "0.1.0",
-  "description": "Development skills from idea to commit — planning into a Plan store, implementing it slice by slice.",
+  "description": "Development skills from idea to merged PR, plus file inboxes for agents in herdr-core (hc) terminals.",
   "author": {
     "name": "Alan Chen"
   },
   "repository": "https://github.com/alanchchen/skills",
   "license": "MIT",
+  "experimental": {
+    "monitors": "./monitors/monitors.json"
+  },
   "skills": [
     "./skills/dev",
     "./skills/plan",
@@ -17,6 +20,7 @@
     "./skills/ship-pr",
     "./skills/how",
     "./skills/why",
+    "./skills/agent-inbox",
     "./skills/principle-subtract-before-you-add",
     "./skills/principle-boundary-discipline",
     "./skills/principle-make-operations-idempotent",

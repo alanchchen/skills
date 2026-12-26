@@ -13,6 +13,7 @@ Personal development skills, from idea to merged PR, usable across repos and age
 | [ship-pr](./skills/ship-pr/SKILL.md) | user / model | Autonomous PR owner loop: triage high/medium/low reviews, push back or fix, merge on approval, and close out the Plan (escalates on unclear spec, cloud infra, or new 3rd-party services). |
 | [how](./skills/how/SKILL.md) | user / model | Explain how a feature, subsystem, or code path works (read-only). |
 | [why](./skills/why/SKILL.md) | user / model | Investigate why code or architecture is shaped that way using git history, ADRs, tests, and issues (read-only). |
+| [agent-inbox](./skills/agent-inbox/SKILL.md) | user / model | Send and handle file inbox messages across [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) terminals without touching the user's input box ([details](./docs/agent-inbox.md)). |
 
 ## Workflow
 
@@ -101,9 +102,9 @@ Codex and other agents:
 npx skills@latest add alanchchen/skills
 ```
 
-## Also in this marketplace
+## Agent inbox (herdr-core)
 
-- [agent-inbox](./plugins/agent-inbox/README.md): lets Claude Code agents in [herdr-core](https://github.com/herdrdev/herdr-core) terminals message each other without typing into your input box. Installed separately.
+Bundled in this plugin: [agent-inbox](./docs/agent-inbox.md) lets agents running in [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) terminals message each other via file inboxes without typing into your input box.
 
 Vocabulary lives in [CONTEXT.md](./CONTEXT.md); decisions in [docs/adr/](./docs/adr/).
 

@@ -257,7 +257,7 @@ def cmd_doctor(_):
         print(
             "FAIL  watch: nothing is watching this inbox, so messages will not wake this agent. "
             "The plugin starts the watch in each interactive session: run /reload-plugins, "
-            "and check that /plugin shows agent-inbox enabled without errors"
+            "and check that /plugin shows alanchchen-skills enabled without errors"
         )
         return 1
     if holder != os.environ["HC_TERMINAL_ID"]:

@@ -3,19 +3,13 @@
   "owner": {
     "name": "Alan Chen"
   },
-  "description": "Alan Chen's development skills, as an installable Claude Code plugin.",
+  "description": "Alan Chen's development skills and agent tools, as an installable Claude Code plugin.",
   "plugins": [
     {
       "name": "alanchchen-skills",
       "source": "./",
-      "description": "Development skills from idea to commit — planning into a Plan store, implementing it slice by slice.",
+      "description": "Development skills from idea to merged PR, plus file inboxes for agents in herdr-core (hc) terminals.",
       "category": "engineering"
-    },
-    {
-      "name": "agent-inbox",
-      "source": "./plugins/agent-inbox",
-      "description": "File inboxes for agents running in herdr-core (hc): messages wake the recipient without typing into its input box.",
-      "category": "productivity"
     }
   ]
 }

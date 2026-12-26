@@ -1,19 +1,21 @@
 # agent-inbox
 
-Lets Claude Code agents message each other without typing into anyone's input box.
+Lets agents running in [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) message each other without typing into anyone's input box.
 
-In [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`), `hc send` types into the recipient's input box, where it can merge with text you have not sent yet. This plugin delivers messages as files and wakes the recipient itself, so your draft stays as it is.
+In `hc`, `hc send` types into the recipient's input box, where it can merge with text you have not sent yet. Bundled inside `alanchchen-skills`, `agent-inbox` delivers messages as files and wakes the recipient itself, so your draft stays as it is.
 
 ## Requirements
 
-- [herdr-core](https://github.com/herdrdev/herdr-core): agents must run in `hc` terminals. Elsewhere the plugin does nothing.
+- [herdr-core](https://github.com/herdrdev/herdr-core): agents must run in `hc` terminals. Elsewhere `agent-inbox` does nothing.
 - macOS or Linux (tested on macOS), with `python3` 3.9 or later.
-- An interactive Claude Code session. The plugin uses [monitors](https://code.claude.com/docs/en/plugins/components.md#monitors), an experimental feature that does not run with `claude -p`.
+- In Claude Code, an interactive session (uses [monitors](https://code.claude.com/docs/en/plugins/components.md#monitors), an experimental feature that does not run with `claude -p`).
 
 ## Install
 
+`agent-inbox` ships as part of `alanchchen-skills`:
+
 ```
-/plugin install agent-inbox --marketplace alanchchen/skills
+/plugin install alanchchen-skills --marketplace alanchchen/skills
 ```
 
 That is all: there is nothing to configure. In sessions that are already open, run `/reload-plugins`.
@@ -33,7 +35,7 @@ Watch either one with `hc attach bob` (`Ctrl+\` detaches). Bob sends, alice wake
 
 ## Commands
 
-The agents run these; you just ask them to message each other. The command is on the PATH of Claude's shell, not of yours.
+The agents run these; you just ask them to message each other.
 
 | Command | What it does |
 |---|---|
@@ -71,5 +73,5 @@ Messages are plain text files. Any program running as you can read them, or writ
 ## Test
 
 ```bash
-python3 -m unittest discover -s plugins/agent-inbox/tests
+python3 -m unittest discover -s tests
 ```
