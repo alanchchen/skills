@@ -1,8 +1,14 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "alanchchen-skills",
+  "displayName": "Alan Chen Skills",
   "version": "0.1.0",
+  "description": "Development skills from idea to merged PR, plus file inboxes for agents in herdr-core (hc) terminals.",
   "author": {
-    "name": "Alan Chen"
+    "name": "Alan Chen",
+    "url": "https://github.com/alanchchen"
   },
-  "repository": "https://github.com/alanchchen/skills"
+  "repository": "https://github.com/alanchchen/skills",
+  "license": "MIT",
+  "logo": "assets/logo.svg"
 }

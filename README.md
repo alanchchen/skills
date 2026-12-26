@@ -90,6 +90,12 @@ Both continue into `open-pr` and `ship-pr` on their own unless you say not to op
 
 ## Install
 
+Antigravity (`agy`):
+
+```bash
+agy plugin install https://github.com/alanchchen/skills
+```
+
 Claude Code:
 
 ```

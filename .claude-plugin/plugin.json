@@ -7,8 +7,9 @@
   },
   "repository": "https://github.com/alanchchen/skills",
   "license": "MIT",
+  "hooks": "./.claude-plugin/hooks.json",
   "experimental": {
-    "monitors": "./monitors/monitors.json"
+    "monitors": "./.claude-plugin/monitors.json"
   },
   "skills": [
     "./skills/dev",
