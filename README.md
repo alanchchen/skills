@@ -101,6 +101,10 @@ Codex and other agents:
 npx skills@latest add alanchchen/skills
 ```
 
+## Also in this marketplace
+
+- [agent-inbox](./plugins/agent-inbox/README.md): lets Claude Code agents in [herdr-core](https://github.com/herdrdev/herdr-core) terminals message each other without typing into your input box. Installed separately.
+
 Vocabulary lives in [CONTEXT.md](./CONTEXT.md); decisions in [docs/adr/](./docs/adr/).
 
 ## Credits
