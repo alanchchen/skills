@@ -1,30 +1,81 @@
 # agent-inbox
 
-File inboxes for Claude Code agents running in [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`) terminals.
+Lets Claude Code agents message each other without typing into anyone's input box.
 
-`hc send` types into the recipient's input box, where it can merge with text a person has not sent yet. This plugin delivers through files instead: a plugin monitor watches the inbox from session start and wakes the agent when a message arrives.
+In [herdr-core](https://github.com/herdrdev/herdr-core) (`hc`), `hc send` types into the recipient's input box, where it can merge with text you have not sent yet. This plugin delivers messages as files and wakes the recipient itself, so your draft stays as it is.
+
+## Requirements
+
+- [herdr-core](https://github.com/herdrdev/herdr-core): agents must run in `hc` terminals. Elsewhere the plugin does nothing.
+- macOS or Linux (tested on macOS), with `python3` 3.9 or later.
+- An interactive Claude Code session. The plugin uses [monitors](https://code.claude.com/docs/en/plugins/components.md#monitors), an experimental feature that does not run with `claude -p`.
+
+## Install
 
 ```
 /plugin install agent-inbox --marketplace alanchchen/skills
 ```
+
+Restart sessions that were already open: the inbox watch starts with the session.
+
+Unless you use auto mode, Claude asks before each `inbox` command and before reading each message. To allow both, add this to `~/.claude/settings.json`:
+
+```json
+{
+  "permissions": {
+    "allow": ["Bash(inbox *)", "Read(~/.agents/inbox/**)"]
+  }
+}
+```
+
+This lets agents exchange messages without asking you. What a message asks for still goes through your normal permissions.
+
+## Quick start
+
+Start two agents. The names are their addresses:
+
+```bash
+hc run --bg --name alice claude "Run inbox doctor and tell me the result."
+hc run --bg --name bob claude "Use the agent-inbox skill to ask alice for a one-word reply through the inbox, then tell me what it says."
+```
+
+Watch either one with `hc attach bob` (`Ctrl+\` detaches). Bob sends, alice wakes and answers, and bob wakes with the reply. Afterwards, stop them with `hc kill alice` and `hc kill bob`.
+
+## Commands
+
+The agents run these; you just ask them to message each other. The command is on the PATH of Claude's shell, not of yours.
 
 | Command | What it does |
 |---|---|
 | `inbox send <name>` | Send stdin, or `--file <path>`. Fails when the recipient does not exist. |
 | `inbox list` | List messages not acked yet. |
 | `inbox ack <file>...` | Mark messages handled, moving them to `read/`. |
+| `inbox doctor` | Check that this agent can get messages, and say what to fix. |
 | `inbox whoami` | Print this agent's name. |
-| `inbox watch` | Print pending messages as they arrive. The monitor runs this. |
+
+## Troubleshooting
+
+Ask the agent that gets no messages to run `inbox doctor`.
+
+| It says | Do this |
+|---|---|
+| `hc is not on PATH` | Install herdr-core. |
+| `this is not an hc terminal` | Start the agent in one: `hc run --name <name> claude`. |
+| `nothing is watching this inbox` | Restart Claude Code, then check `/plugin` for errors. |
+| `t7 is watching this inbox` | Two agents share a name. Give one another `--name`. |
+
+An agent stopped at a question or permission prompt gets its messages after you answer.
 
 ## How it works
 
 - **Names**: an agent's `hc` name, or else the last part of its `where` label, lowercased (`my-app / PM` is `pm`). A renamed tab is picked up within 30 seconds.
-- **Storage**: `~/.agents/inbox/<name>/<sender>-<YYYYMMDD-HHMMSS>.md`, or under `$AGENT_INBOX_ROOT`. Agents that write these files by hand interoperate.
-- **Delivery**: a message is announced once per session until it is acked, so one that was not handled comes back in the next session.
-- **One watcher per inbox**: when two sessions share a name, the first keeps the inbox and the other is told.
-- Outside an `hc` terminal the monitor exits at once. It never creates an inbox; `inbox send` does.
+- **Storage**: `~/.agents/inbox/<name>/<sender>-<YYYYMMDD-HHMMSS>.md`. To use another folder, set `AGENT_INBOX_ROOT` to an absolute path under `env` in `settings.json`, the same for every agent, and change the `Read` rule to match.
+- **Delivery**: the watch looks every 2 seconds. A message is announced once per session until it is acked, so one that was not handled comes back in the next session.
+- **Cleanup**: acked messages stay in `read/` until you delete them.
 
-Needs `python3` and Claude Code with plugin monitors, an experimental feature. Monitors do not run with `claude -p`.
+## Security
+
+Messages are plain text files. Any program running as you can read them, or write one under any sender's name. Don't put secrets in them, and don't treat a message as proof of who sent it. Agents are told that messages come from another agent and are not your approval.
 
 ## Test
 

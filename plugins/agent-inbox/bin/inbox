@@ -7,14 +7,19 @@ The root is $AGENT_INBOX_ROOT, or ~/.agents/inbox.
 """
 
 import argparse
-import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    sys.exit("inbox: needs macOS or Linux")
 
 POLL_SECONDS = 2
 IDENTITY_SECONDS = 30
@@ -59,8 +64,16 @@ def my_name():
 def require_my_name():
     name = my_name()
     if not name:
-        raise InboxError("can't tell which agent this is: run inside an hc terminal")
+        raise InboxError(f"can't tell which agent this is: {why_no_name()}")
     return name
+
+
+def why_no_name():
+    if not shutil.which("hc"):
+        return "hc is not on PATH; install herdr-core (https://github.com/herdrdev/herdr-core)"
+    if not os.environ.get("HC_TERMINAL_ID"):
+        return "this is not an hc terminal; start the agent with: hc run --name <name> claude"
+    return "hc does not know this terminal, or it has no usable name; check: hc get"
 
 
 def live_agents():
@@ -172,7 +185,65 @@ def claim(box):
     except BlockingIOError:
         lock.close()
         return None
+    lock.truncate(0)
+    lock.write(os.environ.get("HC_TERMINAL_ID", ""))
+    lock.flush()
     return lock
+
+
+def watcher(box):
+    """The terminal watching an inbox, or None when nothing does."""
+    try:
+        with open(box / ".watch.lock", encoding="utf-8") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return lock.read().strip() or "another session"
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def cmd_doctor(_):
+    """Check each thing delivery needs, and say how to fix what is missing."""
+    name = my_name()
+    if not name:
+        print(f"FAIL  name: {why_no_name()}")
+        return 1
+    print(f"ok    name: this agent is {name!r}")
+
+    sharing = [t for t in live_agents().get(name, []) if t != os.environ["HC_TERMINAL_ID"]]
+    if sharing:
+        print(f"warn  name: {', '.join(sharing)} has the same name; only one of you gets each message")
+
+    box = root() / name
+    try:
+        (box / "read").mkdir(parents=True, exist_ok=True)
+        probe = box / f".doctor-{os.getpid()}.tmp"
+        probe.touch()
+        probe.unlink()
+    except OSError as e:
+        print(f"FAIL  inbox: can't write to {box}: {e.strerror}")
+        return 1
+    print(f"ok    inbox: {box}, {len(pending(box))} pending")
+
+    # A watch that was waiting for this inbox to exist claims it at its next poll.
+    deadline = time.monotonic() + 2 * POLL_SECONDS
+    while not watcher(box) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    holder = watcher(box)
+    if not holder:
+        print(
+            "FAIL  watch: nothing is watching this inbox, so messages will not wake this agent. "
+            "The plugin starts the watch with each interactive session: restart Claude Code, "
+            "and check that /plugin shows agent-inbox enabled without errors"
+        )
+        return 1
+    if holder != os.environ["HC_TERMINAL_ID"]:
+        print(f"FAIL  watch: {holder} is watching this inbox, not this terminal; give one of you another name")
+        return 1
+    print("ok    watch: running")
+    return 0
 
 
 def cmd_watch(_):
@@ -196,7 +267,7 @@ def cmd_watch(_):
             if not lock and contested != name:
                 contested = name
                 print(
-                    f"Another session already watches the inbox {name!r}, so messages for {name} go there, "
+                    f"{watcher(root() / name) or 'Another session'} already watches the inbox {name!r}, so messages for {name} go there, "
                     "not here. Two agents share this name; tell the user if that is not intended.",
                     flush=True,
                 )
@@ -225,6 +296,7 @@ def main():
     ack = commands.add_parser("ack", help="mark messages handled")
     ack.add_argument("message", nargs="+", help="file name or path")
     ack.set_defaults(run=cmd_ack)
+    commands.add_parser("doctor", help="check that this agent can get messages").set_defaults(run=cmd_doctor)
     commands.add_parser("watch", help="print pending messages as they arrive").set_defaults(run=cmd_watch)
     args = parser.parse_args()
     try:

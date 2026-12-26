@@ -186,6 +186,34 @@ class InboxTest(unittest.TestCase):
 
         self.until(gone)
 
+    def test_doctor_passes_when_watched_and_says_what_is_wrong_otherwise(self):
+        _, _, stop = self.watch("t1")
+        healthy = self.run_inbox("t1", "doctor")
+        self.assertEqual(healthy.returncode, 0, healthy.stdout)
+        self.assertIn("ok    watch", healthy.stdout)
+
+        self.terminals(
+            {"address": "t1", "where": "core / pm", "status": "done"},
+            {"address": "t4", "name": "pm", "status": "done"},
+        )
+        shared = self.run_inbox("t4", "doctor")
+        self.assertEqual(shared.returncode, 1)
+        self.assertIn("t1 is watching", shared.stdout)
+        stop()
+
+        unwatched = self.run_inbox("t1", "doctor")
+        self.assertEqual(unwatched.returncode, 1)
+        self.assertIn("nothing is watching", unwatched.stdout)
+
+        outside = self.run_inbox(None, "doctor")
+        self.assertEqual(outside.returncode, 1)
+        self.assertIn("not an hc terminal", outside.stdout)
+
+    def test_a_missing_hc_is_named_as_the_problem(self):
+        env = {**self.env("t1"), "PATH": "/usr/bin:/bin"}
+        result = subprocess.run([INBOX, "whoami"], capture_output=True, text=True, env=env)
+        self.assertIn("hc is not on PATH", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
