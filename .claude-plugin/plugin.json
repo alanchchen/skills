@@ -8,6 +8,20 @@
   "repository": "https://github.com/alanchchen/skills",
   "license": "MIT",
   "skills": [
-    "./skills/setup-skills"
+    "./skills/dev",
+    "./skills/plan",
+    "./skills/implement",
+    "./skills/fix",
+    "./skills/refactor",
+    "./skills/open-pr",
+    "./skills/ship-pr",
+    "./skills/how",
+    "./skills/why",
+    "./skills/principle-subtract-before-you-add",
+    "./skills/principle-boundary-discipline",
+    "./skills/principle-make-operations-idempotent",
+    "./skills/principle-fix-root-causes",
+    "./skills/principle-test-behavior-not-implementation",
+    "./skills/principle-prove-it-works"
   ]
 }

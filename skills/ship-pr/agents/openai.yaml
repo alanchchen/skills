@@ -1,0 +1,5 @@
+interface:
+  display_name: "Ship PR"
+  short_description: "Autonomous PR review triage, merge, and Plan closeout"
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Dev"
+  short_description: "Route coding tasks and apply engineering principles"
+policy:
+  allow_implicit_invocation: true

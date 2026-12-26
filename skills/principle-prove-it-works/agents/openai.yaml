@@ -1,0 +1,5 @@
+interface:
+  display_name: "Principle: Prove It Works"
+  short_description: "Verify the real artifact directly"
+policy:
+  allow_implicit_invocation: false
