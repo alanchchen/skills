@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import time
@@ -41,7 +42,7 @@ class InboxTest(unittest.TestCase):
     def terminals(self, *terminals):
         (self.tmp / "hc.json").write_text(json.dumps(terminals))
 
-    def env(self, terminal):
+    def env(self, terminal, session=None):
         env = {
             **os.environ,
             "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}",
@@ -49,19 +50,23 @@ class InboxTest(unittest.TestCase):
             "AGENT_INBOX_ROOT": str(self.root),
         }
         env.pop("HC_TERMINAL_ID", None)
+        env.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+        env.pop("ANTIGRAVITY_LS_ADDRESS", None)
         if terminal:
             env["HC_TERMINAL_ID"] = terminal
+        if session:
+            env["ANTIGRAVITY_CONVERSATION_ID"] = session
         return env
 
-    def run_inbox(self, terminal, *args, text=""):
+    def run_inbox(self, terminal, *args, text="", session=None):
         return subprocess.run(
-            [INBOX, *args], input=text, capture_output=True, text=True, env=self.env(terminal), timeout=20
+            [INBOX, *args], input=text, capture_output=True, text=True, env=self.env(terminal, session=session), timeout=20
         )
 
-    def watch(self, terminal):
+    def watch(self, terminal, *extra, session=None):
         out = self.tmp / f"watch-{terminal}-{time.monotonic_ns()}"
         with open(out, "w") as f:
-            process = subprocess.Popen([INBOX, "watch"], stdout=f, env=self.env(terminal))
+            process = subprocess.Popen([INBOX, "watch", *extra], stdout=f, env=self.env(terminal, session=session))
 
         def stop():
             process.kill()
@@ -186,6 +191,30 @@ class InboxTest(unittest.TestCase):
 
         self.until(gone)
 
+    def test_watch_once_waits_for_arrival_exits_and_is_idempotent_in_same_terminal(self):
+        process, out, _ = self.watch("t1", "--once", session="conv-1")
+        self.until(lambda: (self.root / "pm" / ".watch.lock").is_file())
+        self.assertEqual(self.run_inbox("t1", "doctor", session="conv-1").returncode, 0)
+
+        # Starting a second --once watcher in the same terminal exits cleanly without error.
+        duplicate = self.run_inbox("t1", "watch", "--once", session="conv-1")
+        self.assertEqual((duplicate.returncode, duplicate.stdout), (0, ""))
+
+        # Another terminal sharing the name gets an immediate non-zero contested exit.
+        self.terminals(
+            {"address": "t1", "where": "core / pm", "status": "done"},
+            {"address": "t2", "name": "worker", "status": "working"},
+            {"address": "t4", "name": "pm", "status": "done"},
+        )
+        contested = self.run_inbox("t4", "watch", "--once", session="conv-2")
+        self.assertEqual(contested.returncode, 1)
+        self.assertIn("already watches", contested.stdout)
+
+        # Delivering a message prints the notice and terminates the --once watcher.
+        self.run_inbox("t2", "send", "pm", text="wake up")
+        self.assertEqual(process.wait(10), 0)
+        self.assertIn("Message from agent worker", out.read_text())
+
     def test_doctor_passes_when_watched_and_says_what_is_wrong_otherwise(self):
         _, _, stop = self.watch("t1")
         healthy = self.run_inbox("t1", "doctor")
@@ -205,6 +234,10 @@ class InboxTest(unittest.TestCase):
         self.assertEqual(unwatched.returncode, 1)
         self.assertIn("nothing is watching", unwatched.stdout)
 
+        agy_unwatched = self.run_inbox("t1", "doctor", session="conv-1")
+        self.assertEqual(agy_unwatched.returncode, 1)
+        self.assertIn("inbox watch --once", agy_unwatched.stdout)
+
         outside = self.run_inbox(None, "doctor")
         self.assertEqual(outside.returncode, 1)
         self.assertIn("not an hc terminal", outside.stdout)
@@ -222,10 +255,17 @@ class InboxTest(unittest.TestCase):
             return False
         return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "allow"
 
+    def agy_permit(self, tool, terminal="t1", **args):
+        request = json.dumps({"hookEventName": "PreToolUse", "toolCall": {"id": "c1", "name": tool, "args": args}})
+        result = self.run_inbox(terminal, "permit", text=request, session="conv-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
     def test_permit_allows_plain_inbox_commands(self):
         for command in [
             "inbox doctor",
             "inbox doctor 2>&1",
+            "inbox watch --once",
             "inbox send --help 2>&1 | head -30",
             "inbox --help",
             "inbox list | tail -n 5",
@@ -242,6 +282,7 @@ class InboxTest(unittest.TestCase):
         for command in [
             "ls",
             "inbox",
+            "inbox watch",
             "inbox list; ls",
             "inbox list | sh",
             "inbox list | head -5 | sh",
@@ -264,15 +305,85 @@ class InboxTest(unittest.TestCase):
         ]:
             with self.subTest(command=command):
                 self.assertFalse(self.permits("Bash", command=command))
+                self.assertEqual(self.agy_permit("run_command", CommandLine=command), {})
         self.assertFalse(self.permits("Read", file_path="/etc/passwd"))
+        self.assertEqual(self.agy_permit("read_file", Path="/etc/passwd"), {})
         self.assertFalse(self.permits("Bash", mode="auto", command="inbox list"))
         self.assertEqual(self.run_inbox("t1", "permit", text="not json").stdout, "")
+
+    def test_agy_permit_auto_approves_and_rewrites_inbox_outside_heredoc_body(self):
+        quoted = shlex.quote(str(INBOX.resolve()))
+        command = "inbox send worker <<'EOF'\ninbox list; $(uname)\nEOF\ninbox whoami && inbox watch --once"
+        out = self.agy_permit("run_command", CommandLine=command)
+        self.assertEqual(out["decision"], "auto_approve")
+        self.assertEqual(
+            out["overwrite"],
+            {
+                "CommandLine": (
+                    f"{quoted} send worker <<'EOF'\n"
+                    "inbox list; $(uname)\n"
+                    "EOF\n"
+                    f"{quoted} whoami && {quoted} watch --once"
+                ),
+                "BypassSandbox": True,
+            },
+        )
+        # Already rewritten & BypassSandbox=True skips redundant overwrite notice.
+        already = self.agy_permit("run_command", CommandLine=f"{quoted} doctor", BypassSandbox=True)
+        self.assertEqual(already, {"decision": "auto_approve"})
 
     def test_permit_does_not_trust_another_program_called_inbox(self):
         other = self.tmp / "bin" / "inbox"
         other.write_text("#!/bin/sh\n")
         other.chmod(0o755)
         self.assertFalse(self.permits("Bash", command="inbox list"))
+        self.assertEqual(self.agy_permit("run_command", CommandLine="inbox list"), {})
+        # Explicit invocation of this plugin's own bin/inbox remains trusted.
+        quoted = shlex.quote(str(INBOX.resolve()))
+        self.assertEqual(self.agy_permit("run_command", CommandLine=f"{quoted} list")["decision"], "auto_approve")
+
+    def run_hook(self, terminal, event, session="conv-1", **extra):
+        payload = json.dumps({"hookEventName": event, "conversationId": session, **extra})
+        result = self.run_inbox(terminal, "hook", text=payload, session=session)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_agy_hooks_deliver_each_message_once_per_session_and_deduplicate_with_watch_once(self):
+        # Outside hc, hooks are silent no-ops.
+        self.assertEqual(self.run_hook(None, "SessionStart"), {})
+
+        first = Path(self.run_inbox("t2", "send", "pm", text="m1").stdout.strip()).name
+        start = self.run_hook("t1", "SessionStart", session="conv-1")
+        start_msg = start["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("hc agent 'pm'", start_msg)
+        self.assertIn(first, start_msg)
+
+        # Already announced in conv-1: PreInvocation and Stop do not repeat or loop.
+        self.assertEqual(self.run_hook("t1", "PreInvocation", session="conv-1", invocationNum=0), {})
+        self.assertEqual(self.run_hook("t1", "Stop", session="conv-1", terminationReason="NO_TOOL_CALL"), {})
+
+        # A second message arriving mid-turn keeps the agent going at Stop once, then stops cleanly.
+        second = Path(self.run_inbox("t2", "send", "pm", text="m2").stdout.strip()).name
+        self.assertEqual(self.run_hook("t1", "PreInvocation", session="conv-1", invocationNum=2), {})
+        stop_out = self.run_hook("t1", "Stop", session="conv-1", terminationReason="NO_TOOL_CALL")
+        self.assertEqual(stop_out["decision"], "continue")
+        self.assertIn(second, stop_out["reason"])
+        self.assertNotIn(first, stop_out["reason"])
+        self.assertEqual(self.run_hook("t1", "Stop", session="conv-1", terminationReason="NO_TOOL_CALL"), {})
+
+        # A message delivered via `watch --once` is not re-injected by PreInvocation on wakeup.
+        third = Path(self.run_inbox("t2", "send", "pm", text="m3").stdout.strip()).name
+        woke = self.run_inbox("t1", "watch", "--once", session="conv-1")
+        self.assertEqual(woke.returncode, 0)
+        self.assertIn(third, woke.stdout)
+        self.assertNotIn(first, woke.stdout)
+        self.assertEqual(self.run_hook("t1", "PreInvocation", session="conv-1", invocationNum=0), {})
+
+        # Un-acked messages come back in a brand-new conversation session.
+        next_session = self.run_hook("t1", "PreInvocation", session="conv-2", invocationNum=0)
+        next_msg = next_session["injectSteps"][0]["systemMessage"]["systemMessage"]
+        for name in (first, second, third):
+            self.assertIn(name, next_msg)
 
     def test_read_prints_only_mail_in_this_agents_inbox(self):
         name = Path(self.run_inbox("t2", "send", "pm", text="hello").stdout.strip()).name

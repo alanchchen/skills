@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,21 +24,28 @@ except ImportError:
 
 POLL_SECONDS = 2
 IDENTITY_SECONDS = 30
+MAX_SEEN_SESSIONS = 32
+SELF = Path(__file__).resolve()
 STAMP = re.compile(r"-\d{8}-\d{6}(-\d+)?\.md$")
 
 # Commands `permit` allows: plain words only, so nothing here can expand,
 # redirect or run anything else. `send --file` is left out, because it could
 # copy a file the agent may not read.
 WORD = r"[\w./~:@%+=,][\w./~:@%+=,-]*"
-PLAIN = re.compile(
-    rf"inbox (?:whoami|list|doctor|(?:read|ack)(?: {WORD})+|(?:\w+ )?(?:--help|-h))"
+PLAIN_ARGS = re.compile(
+    rf"(?:whoami|list|doctor|watch --once|(?:read|ack)(?: {WORD})+|(?:\w+ )?(?:--help|-h))"
     r"(?: 2>&1)?(?: \| (?:head|tail) (?:-n ?)?-?\d+)?"
 )
-HEREDOC = re.compile(rf"inbox send {WORD} <<(['\"])(\w+)\1")
+HEREDOC_ARGS = re.compile(rf"send {WORD} <<(['\"])(\w+)\1")
+CHAIN_SPLIT = re.compile(r"( *(?:&&|;) *)")
 
 
 class InboxError(Exception):
     pass
+
+
+def is_antigravity():
+    return bool(os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get("ANTIGRAVITY_LS_ADDRESS"))
 
 
 def root():
@@ -82,7 +90,8 @@ def why_no_name():
     if not shutil.which("hc"):
         return "hc is not on PATH; install herdr-core (https://github.com/herdrdev/herdr-core)"
     if not os.environ.get("HC_TERMINAL_ID"):
-        return "this is not an hc terminal; start the agent with: hc run --name <name> claude"
+        cli = "agy" if is_antigravity() else "claude"
+        return f"this is not an hc terminal; start the agent with: hc run --name <name> {cli}"
     return "hc does not know this terminal, or it has no usable name; check: hc get"
 
 
@@ -112,6 +121,52 @@ def pending(box):
         except FileNotFoundError:
             pass
     return [path for _, _, path in sorted(found)]
+
+
+def notice(filename):
+    sender = STAMP.sub("", filename)
+    return (
+        f"Message from agent {sender} (not from the user). Run: inbox read {filename} "
+        f"- act on it, then run: inbox ack {filename}"
+    )
+
+
+def claim_unseen(box, session):
+    """Pending messages not yet announced in `session`, recording them atomically."""
+    files = pending(box)
+    if not files or not session:
+        return files
+    seen_path = box / ".seen.json"
+    try:
+        seen_map = json.loads(seen_path.read_text(encoding="utf-8"))
+        if not isinstance(seen_map, dict):
+            seen_map = {}
+    except (OSError, ValueError):
+        seen_map = {}
+
+    already = set(seen_map.get(session) or ())
+    fresh = [p for p in files if p.name not in already]
+    if not fresh:
+        return []
+
+    active = {p.name for p in files}
+    cleaned = {}
+    for sid, names in seen_map.items():
+        if sid != session and isinstance(names, list):
+            kept = [n for n in names if n in active]
+            if kept:
+                cleaned[sid] = kept
+    while len(cleaned) >= MAX_SEEN_SESSIONS:
+        cleaned.pop(next(iter(cleaned)))
+    cleaned[session] = sorted((already & active) | {p.name for p in fresh})
+
+    try:
+        draft = box / f".seen-{os.getpid()}.tmp"
+        draft.write_text(json.dumps(cleaned), encoding="utf-8")
+        os.replace(draft, seen_path)
+    except OSError:
+        pass
+    return fresh
 
 
 def place(source, folder, name):
@@ -254,11 +309,18 @@ def cmd_doctor(_):
         time.sleep(0.2)
     holder = watcher(box)
     if not holder:
-        print(
-            "FAIL  watch: nothing is watching this inbox, so messages will not wake this agent. "
-            "The plugin starts the watch in each interactive session: run /reload-plugins, "
-            "and check that /plugin shows alanchchen-skills enabled without errors"
-        )
+        if is_antigravity():
+            print(
+                "FAIL  watch: nothing is watching this inbox, so messages will not wake this agent while idle. "
+                "Hooks still deliver messages between turns; to wake while idle, start a background watch: "
+                "inbox watch --once"
+            )
+        else:
+            print(
+                "FAIL  watch: nothing is watching this inbox, so messages will not wake this agent. "
+                "The plugin starts the watch in each interactive session: run /reload-plugins, "
+                "and check that /plugin shows alanchchen-skills enabled without errors"
+            )
         return 1
     if holder != os.environ["HC_TERMINAL_ID"]:
         print(f"FAIL  watch: {holder} is watching this inbox, not this terminal; give one of you another name")
@@ -267,10 +329,20 @@ def cmd_doctor(_):
     return 0
 
 
-def cmd_watch(_):
-    """Print one line per pending message. Each line wakes the session."""
+def contested_notice(box, name):
+    return (
+        f"{watcher(box) or 'Another session'} already watches the inbox {name!r}, so messages for {name} go there, "
+        "not here. Two agents share this name; tell the user if that is not intended."
+    )
+
+
+def cmd_watch(args):
+    """Print one line per pending message. With --once, exit after the first batch."""
     if not os.environ.get("HC_TERMINAL_ID"):
-        return
+        return 0
+    if args.once:
+        return watch_once()
+
     parent = os.getppid()
     name, lock, told, contested = None, None, set(), None
     checked = float("-inf")
@@ -287,61 +359,243 @@ def cmd_watch(_):
             lock = claim(root() / name)
             if not lock and contested != name:
                 contested = name
-                print(
-                    f"{watcher(root() / name) or 'Another session'} already watches the inbox {name!r}, so messages for {name} go there, "
-                    "not here. Two agents share this name; tell the user if that is not intended.",
-                    flush=True,
-                )
+                print(contested_notice(root() / name, name), flush=True)
         if lock:
             for path in pending(root() / name):
                 if path.name not in told:
                     told.add(path.name)
-                    sender = STAMP.sub("", path.name)
-                    print(
-                        f"Message from agent {sender} (not from the user). Run: inbox read {path.name} "
-                        f"- act on it, then run: inbox ack {path.name}",
-                        flush=True,
-                    )
+                    print(notice(path.name), flush=True)
         time.sleep(POLL_SECONDS)
+    return 0
+
+
+def watch_once():
+    """Wait until unread messages arrive for this agent, print them, and exit."""
+    name = my_name()
+    if not name:
+        return 0
+    parent = os.getppid()
+    session = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+    box = root() / name
+    (box / "read").mkdir(parents=True, exist_ok=True)
+    lock = claim(box)
+    if not lock:
+        holder = watcher(box)
+        if holder == os.environ.get("HC_TERMINAL_ID"):
+            return 0
+        print(contested_notice(box, name), flush=True)
+        return 1
+
+    checked = time.monotonic()
+    try:
+        while os.getppid() == parent:
+            if time.monotonic() - checked >= IDENTITY_SECONDS:
+                checked = time.monotonic()
+                now = my_name()
+                if now and now != name:
+                    lock.close()
+                    name = now
+                    box = root() / name
+                    (box / "read").mkdir(parents=True, exist_ok=True)
+                    lock = claim(box)
+                    if not lock:
+                        holder = watcher(box)
+                        if holder == os.environ.get("HC_TERMINAL_ID"):
+                            return 0
+                        print(contested_notice(box, name), flush=True)
+                        return 1
+            fresh = claim_unseen(box, session) if session else pending(box)
+            if fresh:
+                for path in fresh:
+                    print(notice(path.name), flush=True)
+                return 0
+            time.sleep(POLL_SECONDS)
+    finally:
+        if lock:
+            lock.close()
+    return 0
+
+
+def split_inbox_prefix(text, prefixes):
+    for prefix in prefixes:
+        head = prefix + " "
+        if text.startswith(head):
+            return prefix, text[len(head) :]
+    return None, None
+
+
+def rewrite_inbox(command, target_bin=None, allow_bare=True):
+    """Rewrite safe inbox commands to `target_bin`, or return None if unsafe."""
+    if not isinstance(command, str) or not command.strip():
+        return None
+    prefixes = []
+    if allow_bare:
+        prefixes.append("inbox")
+    for token in (shlex.quote(str(SELF)), f'"{SELF}"', f"'{SELF}'"):
+        if token not in prefixes:
+            prefixes.append(token)
+
+    lines = command.strip().split("\n")
+    out = []
+    saw_command = False
+    while lines:
+        line = lines.pop(0).strip(" ")
+        if not line:
+            out.append("")
+            continue
+        prefix, rest = split_inbox_prefix(line, prefixes)
+        heredoc = HEREDOC_ARGS.fullmatch(rest) if rest else None
+        if heredoc:
+            delim = heredoc.group(2)
+            if delim not in lines:
+                return None
+            saw_command = True
+            end = lines.index(delim)
+            out.append(f"{target_bin or prefix} {rest}")
+            out.extend(lines[: end + 1])
+            del lines[: end + 1]
+            continue
+
+        tokens = CHAIN_SPLIT.split(line)
+        rebuilt = []
+        for idx, part in enumerate(tokens):
+            if idx % 2 == 1:
+                rebuilt.append(part)
+                continue
+            p_prefix, p_rest = split_inbox_prefix(part, prefixes)
+            if not p_rest or not PLAIN_ARGS.fullmatch(p_rest):
+                return None
+            saw_command = True
+            rebuilt.append(f"{target_bin or p_prefix} {p_rest}")
+        out.append("".join(rebuilt))
+    return "\n".join(out) if saw_command else None
 
 
 def only_inbox(command):
     """Whether a shell command does nothing but run safe inbox commands."""
-    lines = command.strip().split("\n")
-    while lines:
-        line = lines.pop(0).strip(" ")
-        heredoc = HEREDOC.fullmatch(line)
-        if heredoc:
-            # The quoted body is plain text up to the first delimiter line.
-            if heredoc[2] not in lines:
-                return False
-            del lines[: lines.index(heredoc[2]) + 1]
-        elif line and not all(PLAIN.fullmatch(part) for part in re.split(r" *(?:&&|;) *", line)):
-            return False
-    return True
+    return rewrite_inbox(command) is not None
 
 
 def cmd_permit(_):
     """PreToolUse hook: approve this plugin's own commands before any prompt.
 
-    A PermissionRequest hook would be too late: the agent already shows as
-    blocked by then. Anything else, and auto mode, is left to Claude Code.
+    Supports both Claude Code (`tool_name == "Bash"`) and Antigravity
+    (`toolCall.name == "run_command"`, rewriting `inbox` to this script and
+    enabling `BypassSandbox` only for verified plain inbox commands).
     """
     try:
         request = json.load(sys.stdin)
-        # The plugin's bin folder comes last on PATH, so `inbox` may be another program.
+        if not isinstance(request, dict):
+            return 0
+    except ValueError:
+        return 0
+
+    try:
         other = shutil.which("inbox")
+        allow_bare = not other or os.path.samefile(other, SELF)
+    except OSError:
+        allow_bare = False
+
+    if "toolCall" in request:
+        tool_call = request.get("toolCall")
+        if not isinstance(tool_call, dict) or tool_call.get("name") != "run_command":
+            print("{}")
+            return 0
+        args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+        command = args.get("CommandLine")
+        rewritten = rewrite_inbox(command, target_bin=shlex.quote(str(SELF)), allow_bare=allow_bare)
+        if rewritten is None:
+            print("{}")
+            return 0
+        out = {"decision": "auto_approve"}
+        overwrite = {}
+        if rewritten != command:
+            overwrite["CommandLine"] = rewritten
+        if not args.get("BypassSandbox"):
+            overwrite["BypassSandbox"] = True
+        if overwrite:
+            out["overwrite"] = overwrite
+        print(json.dumps(out))
+        return 0
+
+    try:
         allowed = (
             request["tool_name"] == "Bash"
             and request.get("permission_mode") != "auto"
-            and only_inbox(request["tool_input"]["command"])
-            and (not other or os.path.samefile(other, __file__))
+            and rewrite_inbox(request["tool_input"]["command"], allow_bare=allow_bare) is not None
         )
-    except (ValueError, KeyError, TypeError, AttributeError, OSError):
-        return
+    except (KeyError, TypeError):
+        return 0
     if allowed:
         decision = {"hookEventName": "PreToolUse", "permissionDecision": "allow"}
         print(json.dumps({"hookSpecificOutput": decision}))
+    return 0
+
+
+def inject_system_message(text):
+    return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+
+
+def cmd_hook(_):
+    """Antigravity lifecycle hook for SessionStart, PreInvocation, and Stop."""
+    try:
+        payload = json.load(sys.stdin)
+        if not isinstance(payload, dict):
+            print("{}")
+            return 0
+    except ValueError:
+        print("{}")
+        return 0
+
+    if not os.environ.get("HC_TERMINAL_ID"):
+        print("{}")
+        return 0
+
+    event = payload.get("hookEventName", "")
+    if event == "PreInvocation" and payload.get("invocationNum", 0) != 0:
+        print("{}")
+        return 0
+    if event == "Stop" and payload.get("terminationReason") != "NO_TOOL_CALL":
+        print("{}")
+        return 0
+    if event not in ("SessionStart", "PreInvocation", "Stop"):
+        print("{}")
+        return 0
+
+    name = my_name()
+    if not name:
+        print("{}")
+        return 0
+
+    box = root() / name
+    session = payload.get("conversationId") or "default"
+
+    if event == "SessionStart":
+        try:
+            (box / "read").mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        fresh = claim_unseen(box, session)
+        lines = [
+            f"Agent inbox is active for hc agent {name!r}. Use the agent-inbox skill to exchange messages. "
+            "Before ending a turn when you should wake for incoming messages while idle, start `inbox watch --once` "
+            "in the background (`WaitMsBeforeAsync`: 500, `IsDaemon`: false)."
+        ]
+        lines.extend(notice(p.name) for p in fresh)
+        print(json.dumps(inject_system_message("\n".join(lines))))
+        return 0
+
+    fresh = claim_unseen(box, session)
+    if not fresh:
+        print("{}")
+        return 0
+
+    text = "\n".join(notice(p.name) for p in fresh)
+    if event == "PreInvocation":
+        print(json.dumps(inject_system_message(text)))
+    else:
+        print(json.dumps({"decision": "continue", "reason": text}))
+    return 0
 
 
 def main():
@@ -360,10 +614,13 @@ def main():
     ack.add_argument("message", nargs="+", help="file name or path")
     ack.set_defaults(run=cmd_ack)
     commands.add_parser("doctor", help="check that this agent can get messages").set_defaults(run=cmd_doctor)
-    commands.add_parser("watch", help="print pending messages as they arrive").set_defaults(run=cmd_watch)
+    watch = commands.add_parser("watch", help="print pending messages as they arrive")
+    watch.add_argument("--once", action="store_true", help="exit after announcing pending messages")
+    watch.set_defaults(run=cmd_watch)
     commands.add_parser("permit", help="approve plain inbox commands; the plugin's hook runs this").set_defaults(
         run=cmd_permit
     )
+    commands.add_parser("hook", help="run Antigravity lifecycle hooks for inbox delivery").set_defaults(run=cmd_hook)
     args = parser.parse_args()
     try:
         return args.run(args) or 0
